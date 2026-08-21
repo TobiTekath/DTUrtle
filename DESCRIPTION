@@ -24,7 +24,6 @@ Imports:
     ggplot2,
     reshape2,
     BiocParallel,
-    Matrix.utils,
     pheatmap,
     methods,
     GenomicRanges,
