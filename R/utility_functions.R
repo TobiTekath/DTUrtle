@@ -306,6 +306,55 @@ get_by_partition <- function(df, partitioning, FUN, columns = NULL, simplify = T
 }
 
 
+#' Aggregate matrix rows by group
+#'
+#' Sum (or count / mean) the rows of a (sparse) matrix according to a grouping
+#' vector. This is a lightweight, dependency-free replacement for the
+#' `aggregate.Matrix` function of the unmaintained `Matrix.utils` package,
+#' implemented with the `Matrix` package only.
+#'
+#' The aggregation is performed via multiplication with a sparse group-indicator
+#' matrix (`t(indicator) %*% mtx`), which is exactly how `Matrix.utils` computed
+#' it internally. Sparsity of the input is therefore preserved in the output,
+#' which is important for large single-cell matrices. Result rows are ordered by
+#' the sorted, unique group labels (matching `aggregate.Matrix`).
+#'
+#' @param mtx A (sparse) matrix whose rows should be aggregated.
+#' @param groupings A vector of length `nrow(mtx)` assigning each row to a group.
+#' @param fun Aggregation function, one of `"sum"` (default), `"count"`
+#'   (number of non-zero entries per group) or `"mean"`. The `"mean"` definition
+#'   matches `Matrix.utils::aggregate.Matrix` (sum divided by non-zero count).
+#'
+#' @return A (sparse) matrix with one row per unique group.
+#'
+#' @keywords internal
+aggregate_rows <- function(mtx, groupings, fun = "sum") {
+  assertthat::assert_that(fun %in% c("sum", "count", "mean"), msg = "fun must be one of 'sum', 'count' or 'mean'.")
+  assertthat::assert_that(length(groupings) == nrow(mtx), msg = "groupings must have one entry per row of mtx.")
+  # Match Matrix.utils::aggregate.Matrix: operate on a sparse Matrix internally.
+  if (!methods::is(mtx, "Matrix")) {
+    mtx <- Matrix::Matrix(as.matrix(mtx), sparse = TRUE)
+  }
+  f <- factor(groupings)
+  indicator <- Matrix::sparseMatrix(
+    i = seq_along(f), j = as.integer(f), x = 1,
+    dims = c(length(f), nlevels(f)),
+    dimnames = list(NULL, levels(f))
+  )
+  if (fun == "sum") {
+    return(Matrix::crossprod(indicator, mtx))
+  }
+  if (fun == "count") {
+    return(Matrix::crossprod(indicator, mtx != 0))
+  }
+  # fun == "mean": sum / non-zero-count, matching Matrix.utils::aggregate.Matrix
+  res <- Matrix::crossprod(indicator, mtx)
+  cnt <- Matrix::crossprod(indicator, mtx != 0)
+  res@x <- res@x / cnt@x
+  return(res)
+}
+
+
 #' Summarize matrix to gene level
 #'
 #' Summarize a transcript level matrix to gene level.
@@ -314,7 +363,7 @@ get_by_partition <- function(df, partitioning, FUN, columns = NULL, simplify = T
 #'
 #' @param mtx A (sparse) expression matrix on transcript / feature level
 #' @param tx2gene A data frame, mapping the `mtx` rownames (first column) to genes (second column).
-#' @inheritParams Matrix.utils::aggregate.Matrix
+#' @param fun Aggregation function, one of `"sum"` (default), `"count"` or `"mean"`. See [aggregate_rows].
 #' @param genes Optionally only summarize specific genes.
 #'
 #' @return A summarised (sparse) matrix
@@ -335,9 +384,9 @@ summarize_to_gene <- function(mtx, tx2gene, fun = "sum", genes = NULL) {
   tx2gene <- tx2gene[match(rownames(mtx), tx2gene[[1]]), ]
 
   if (methods::is(mtx, "sparseMatrix")) {
-    return(Matrix.utils::aggregate.Matrix(x = mtx, groupings = tx2gene[[2]], fun = fun))
+    return(aggregate_rows(mtx = mtx, groupings = tx2gene[[2]], fun = fun))
   } else {
-    return(as.matrix(Matrix.utils::aggregate.Matrix(x = mtx, groupings = tx2gene[[2]], fun = fun)))
+    return(as.matrix(aggregate_rows(mtx = mtx, groupings = tx2gene[[2]], fun = fun)))
   }
 }
 
@@ -369,7 +418,7 @@ prop_matrix <- function(mtx, partitioning = NULL, tx2gene = NULL) {
     if (!is.null(tx2gene)) {
       part <- tx2gene[[2]][match(rownames(mtx), tx2gene[[1]])]
     }
-    col_sums <- Matrix.utils::aggregate.Matrix(x = mtx, groupings = part, fun = "sum")
+    col_sums <- aggregate_rows(mtx = mtx, groupings = part, fun = "sum")
     col_sums <- col_sums[match(part, rownames(col_sums)), ]
     # only return sparse when sparse input mtx.
     if (methods::is(mtx, "sparseMatrix")) {
